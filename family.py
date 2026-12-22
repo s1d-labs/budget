@@ -1,6 +1,6 @@
 """What this family scrapes: Indian budget data. Active: G02 (state budgets, Open Budgets India), G03 (PFMS public reports: scheme
 outlays and the agency registry, stage 2).
-Parked: G01 (Union Budget documents).
+G01 (Union Budget documents): the live site is parked (it refuses this scraper); the Wayback Machine's copy runs instead.
 
 FAMILY must equal the repo name (s1d-labs/<FAMILY>) and the family the hub owner added on scrape.s1d.me/runners.
 Each project is one queue of work on one site; `target` is the host it hits (the hub caps workers per target).
@@ -54,6 +54,27 @@ UNION_DOCS = {
              + [item for year in YEARS for item in year_docs(year)],
 }
 UNION_DOCS_PROBE = {"name": f"{FAMILY}:indiabudget.gov.in", "url": f"{SITE}/", "expect": "Union Budget"}
+
+# G01 from the Wayback Machine (union_wayback.py): every document (PDF, Excel, Word, ZIP) archived from indiabudget.gov.in, one item
+# per distinct content of each path (16,229 items after the re-list of 14 Nov 2026, ~9 GB, 1947-48 to 2026-27). The listing is fixed in data/ (union_wayback.py --list).
+# No probe and max_workers 2, as for OBI_WAYBACK: archive.org is a non-profit and rate-limits the hub's shared IP.
+# Fixes (data/indiabudget-wayback-fixes.json.gz, 14 Nov 2026): 4,712 relabel items (new year rules: Economic Survey under the
+# Budget's year + survey_year; speech names like bs2024_25.pdf), stored again with no request; 2 retries with other captures.
+def _union_wayback_items():
+    from union_wayback import item_key, load_fixes, load_listing
+    return [{"key": item_key(r), "payload": {**r, "expected": 1}} for r in load_listing()] + load_fixes()
+
+
+UNION_WAYBACK = {
+    "name": f"{FAMILY}-union-wayback",
+    "title": "Union Budget and Economic Survey documents, from the Wayback Machine's copy of indiabudget.gov.in",
+    "task": "union-wayback",
+    "target": "web.archive.org",
+    "env": {},
+    "max_workers": 2,
+    "unit_label": "document", "record_label": "document",
+    "items": _union_wayback_items(),
+}
 
 # G02: Open Budgets India's normalised state indicators, from the copy in CBGA's GitHub repo (openbudgetsindia.org is gone)
 OBI_SOURCE = "https://raw.githubusercontent.com/cbgaindia/story-generator/972ac485e67afe95ec7ab0bf67222cdc27c4f9de/src/data"
@@ -172,8 +193,27 @@ PFMS_AGENCIES = {
     "items": [{"key": f"agencies/{st}/{t.split('/')[1]}", "payload": {"kind": "agencies", "state": st, "type": t, "expected": 200}}
               for st in AGENCY_STATES for t in AGENCY_TYPES],
 }
+# G03 re-run (report-G03 §4.1, §10): 27 agency items were marked done with 0 rows (the site answered "No records" under load after
+# earlier attempts had stored rows), and 9 failed after 40 attempts; schemes/2015/0 failed at page 43. seed_queue keeps existing keys,
+# so each one is queued again under a new key "<old key>/r2", same payload, all statuses (a split by ddlStatus misses the statuses
+# the dropdown does not offer, e.g. "Pending Agency Approval"). pfms.py now re-checks a "No records" first page and fails an empty
+# list on a later attempt.
+AGENCY_RERUN = ["14/16", "13/04", "4/13", "34/04", "11/08", "14/04", "16/04", "26/04", "37/04", "35/04", "27/04", "15/13", "12/04",
+                "24/04", "27/13", "32/04", "18/04", "31/03", "11/04", "18/13", "11/03", "31/04", "29/04", "5/03", "33/13", "9/04",
+                "32/13",                                                                 # done with 0 rows
+                "16/13", "12/13", "14/13", "3/04", "34/03", "5/13", "29/13", "33/03", "17/13"]   # failed
+SCHEME_RERUN = ["schemes/2015/0"]
 
-PROJECTS = [OBI_STATES, OBI_WAYBACK, PFMS, PFMS_SCHEMES, PFMS_AGENCIES]
+
+def rerun(items, keys):
+    by_key = {i["key"]: i for i in items}
+    return [{"key": f"{k}/r2", "payload": dict(by_key[k]["payload"])} for k in keys]
+
+
+PFMS_AGENCIES["items"] += rerun(PFMS_AGENCIES["items"], [f"agencies/{k}" for k in AGENCY_RERUN])
+PFMS_SCHEMES["items"] += rerun(PFMS_SCHEMES["items"], SCHEME_RERUN)
+
+PROJECTS = [OBI_STATES, OBI_WAYBACK, PFMS, PFMS_SCHEMES, PFMS_AGENCIES, UNION_WAYBACK]
 
 # health checks the hub runs every minute; work for a project holds while its probe fails
 PROBES = [{"name": f"{FAMILY}:obi-source", "url": f"{OBI_SOURCE}/receipts_metadata.js", "expect": "receipts_metadata"}]
